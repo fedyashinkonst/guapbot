@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import time, timedelta
+
+from bot.config import DEFAULT_DEADLINE_TIME
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -27,6 +29,7 @@ from bot.utils.datetime_parser import ParseError, parse_when, split_title_and_wh
 from bot.utils.formatting import countdown_text, esc, human_datetime
 
 router = Router(name="assignments")
+fallback_router = Router(name="free_text")
 
 
 class AddDeadline(StatesGroup):
@@ -61,10 +64,13 @@ async def process_new_assignment(
         return
 
     try:
-        deadline = parse_when(when_text, tz)
-    except ParseError as exc:
+        deadline = parse_when(when_text, tz, default_time=time.fromisoformat(DEFAULT_DEADLINE_TIME))
+    except (ParseError, OverflowError) as exc:
+        if isinstance(exc, OverflowError):
+            await message.answer("Слишком большая дата или интервал.")
+            return
         hint = exc.hint or "Например: «завтра в 18:00» или «через 3 дня»."
-        await message.answer(ADD_BAD_DATE.format(reason=exc.message, hint=hint))
+        await message.answer(ADD_BAD_DATE.format(reason=esc(exc.message), hint=esc(hint)))
         return
 
     assignment = await create_assignment(
@@ -100,7 +106,7 @@ async def cmd_add(
     await message.answer(ADD_PROMPT)
 
 
-@router.message(AddDeadline.waiting)
+@router.message(AddDeadline.waiting, F.text, ~F.text.startswith("/"))
 async def on_add_text(
     message: Message, state: FSMContext, session: AsyncSession, db_user: User
 ) -> None:
@@ -122,26 +128,26 @@ async def render_and_send_list(message: Message, session: AsyncSession, db_user:
         await message.answer(EMPTY_LIST, reply_markup=main_menu_markup())
         return
 
-    lines = ["<b>Что горит:</b>", ""]
-    for assignment in active:
-        local = local_deadline(assignment, tz)
-        if local < now:
-            flag = "🔴"
-        elif local - now <= timedelta(hours=24):
-            flag = "🟡"
-        else:
-            flag = "⚪️"
-        lines.append(
-            f"{flag} <b>{esc(assignment.title)}</b>\n"
-            f"    {human_datetime(local)} · {countdown_text(local, now)}"
-        )
-
     done = await list_assignments(session, db_user.id, status="done")
-    if done:
-        lines.append("")
-        lines.append(f"<i>Сделано: {len(done)}</i>")
-
-    await message.answer("\n".join(lines), reply_markup=assignment_markup(active))
+    # Keep messages and inline keyboards below Telegram limits.
+    for offset in range(0, len(active), 12):
+        batch = active[offset:offset + 12]
+        lines = ["<b>Что горит:</b>", ""]
+        for index, assignment in enumerate(batch, offset + 1):
+            local = local_deadline(assignment, tz)
+            if local < now:
+                flag = "🔴"
+            elif local - now <= timedelta(hours=24):
+                flag = "🟡"
+            else:
+                flag = "⚪️"
+            lines.append(
+                f"{index}. {flag} <b>{esc(assignment.title)}</b>\n"
+                f"    {human_datetime(local)} · {countdown_text(local, now)}"
+            )
+        if done and offset + len(batch) == len(active):
+            lines.extend(["", f"<i>Сделано: {len(done)}</i>"])
+        await message.answer("\n".join(lines), reply_markup=assignment_markup(batch))
 
 
 @router.message(Command("done"))
@@ -176,8 +182,8 @@ async def _complete_by_query(
             await message.answer(NOT_FOUND)
             return
         if len(matches) > 1:
-            listing = "\n".join(f"{i + 1}. {esc(a.title)}" for i, a in enumerate(matches))
-            await message.answer(f"Подходит несколько:\n{listing}\nУточни номер: <code>/done 1</code>")
+            listing = "\n".join(f"{items.index(a) + 1}. {esc(a.title)}" for a in matches)
+            await message.answer(f"Подходит несколько:\n{listing}\nУточни номер из списка командой /done.")
             return
         target = matches[0]
 
@@ -191,7 +197,7 @@ async def cmd_undo(message: Message, session: AsyncSession, db_user: User) -> No
     if not done:
         await message.answer("Нечего отменять — ты пока ничего не отмечал.")
         return
-    target = done[-1]
+    target = max(done, key=lambda a: a.completed_at or a.created_at)
     await reopen(session, target)
     await message.answer(f"Вернул в работу: <b>{esc(target.title)}</b>")
 
@@ -292,3 +298,17 @@ async def cb_bulk_clear(callback: CallbackQuery, session: AsyncSession, db_user:
 @router.callback_query(F.data == "bulk:done")
 async def cb_bulk_done(callback: CallbackQuery) -> None:
     await callback.answer("Отмечай кнопками ✅ у каждой работы")
+
+@fallback_router.message(F.text, ~F.text.startswith("/"))
+async def on_free_text(message: Message, state: FSMContext, session: AsyncSession, db_user: User) -> None:
+    await process_new_assignment(message, message.text, state, session, db_user)
+
+
+@fallback_router.message(F.text.startswith("/"))
+async def unknown_command(message: Message) -> None:
+    await message.answer("Не знаю такую команду. Напиши /help.")
+
+
+@fallback_router.message()
+async def non_text(message: Message) -> None:
+    await message.answer("Напиши название работы и дедлайн текстом, например «Лаба завтра в 18:00».")

@@ -6,7 +6,7 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 
 from bot.config import BOT_TOKEN
 from bot.db import close_db, describe_backend, init_db, session_factory
@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def build_dispatcher(session_factory=session_factory) -> Dispatcher:
-    dp = Dispatcher(storage=MemoryStorage())
+    dp = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
     for event_router in (dp.message, dp.callback_query):
         event_router.middleware(DbSessionMiddleware(session_factory))
         event_router.middleware(UserMiddleware())
@@ -26,6 +26,7 @@ def build_dispatcher(session_factory=session_factory) -> Dispatcher:
     dp.include_router(assignments.router)
     dp.include_router(stats.router)
     dp.include_router(settings.router)
+    dp.include_router(assignments.fallback_router)
     return dp
 
 

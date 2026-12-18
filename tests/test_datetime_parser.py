@@ -109,9 +109,25 @@ def test_different_timezone_shifts_instant() -> None:
         ("Лаба 5 по БД, дедлайн завтра в 18:00", "Лаба 5 по БД, дедлайн", "завтра в 18:00"),
         ("Курсовая 25.10 в 14:00", "Курсовая", "25.10 в 14:00"),
         ("Экзамен по матану завтра", "Экзамен по матану", "завтра"),
-        ("Отчёт к понедельнику", "Отчёт к понедельнику", ""),
+        ("Отчёт к понедельнику", "Отчёт", "к понедельнику"),
         ("завтра", "", "завтра"),
     ],
 )
 def test_split_title_and_when(text: str, title: str, when: str) -> None:
     assert split_title_and_when(text) == (title, when)
+
+def test_date_without_time():
+    assert parse("25.10") == datetime(2026, 10, 25, 23, 59, tzinfo=TZ)
+
+def test_year_rollover_preserves_calendar_day():
+    assert parse("01.03", now=datetime(2027, 12, 1, tzinfo=TZ)) == datetime(2028, 3, 1, 23, 59, tzinfo=TZ)
+
+def test_spacing_in_title():
+    assert split_title_and_when("Лаба   по БД   завтра") == ("Лаба   по БД", "завтра")
+
+def test_today_in_past_is_not_tomorrow():
+    with pytest.raises(ParseError):
+        parse("сегодня в 09:00")
+
+def test_hour_and_half():
+    assert parse("через полтора часа") == datetime(2026, 9, 29, 16, 0, tzinfo=TZ)

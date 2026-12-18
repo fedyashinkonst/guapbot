@@ -107,6 +107,7 @@ def render_stats(stats: Stats, now_local: datetime) -> str:
 
     if stats.active == 0:
         lines.append("Активных работ нет — можно выдохнуть 🎉")
+        lines.append(f"Выполнено всего: {stats.done_total} (за неделю: {stats.done_week})")
         return "\n".join(lines)
 
     lines.append(f"Активных работ: <b>{stats.active}</b>")
@@ -124,7 +125,7 @@ def render_stats(stats: Stats, now_local: datetime) -> str:
             f"Ближайший дедлайн: <b>{local.day:02d}.{local.month:02d} "
             f"в {local.hour:02d}:{local.minute:02d}</b> — {kind_label(assignment.kind)}"
         )
-        lines.append(f"  {assignment.title}")
+        lines.append(f"  {esc(assignment.title)}")
 
     lines.append("")
     lines.append(f"<b>Загрузка по дням</b> (пик: {stats.load_icon} {stats.load_label})")
@@ -152,8 +153,8 @@ def weekly_forecast(
         if assignment.status != "active":
             continue
         local = to_local(assignment.deadline, tz)
-        if local.day in index and local >= now_local:
-            index[local.day].items.append((assignment, local))
+        if local.date() in index and local >= now_local:
+            index[local.date()].items.append((assignment, local))
     return loads
 
 
@@ -171,11 +172,13 @@ def render_digest(assignments: list[Assignment], tz: ZoneInfo, now_local: dateti
         (a, to_local(a.deadline, tz))
         for a in active
         if to_local(a.deadline, tz).date() == now_local.date()
+        and to_local(a.deadline, tz) >= now_local
     ]
     soon = [
         (a, to_local(a.deadline, tz))
         for a in active
-        if now_local < to_local(a.deadline, tz) <= now_local + timedelta(days=3)
+        if now_local.date() < to_local(a.deadline, tz).date()
+        and to_local(a.deadline, tz) <= now_local + timedelta(days=3)
     ]
 
     lines = ["<b>Доброе утро!</b> ☀️", ""]

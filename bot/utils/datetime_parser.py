@@ -20,13 +20,13 @@ MONTHS: dict[str, int] = {
 }
 
 WEEKDAYS: dict[str, int] = {
-    "понедельник": 0, "понедельника": 0, "пн": 0, "понедельничок": 0,
-    "вторник": 1, "вторника": 1, "вт": 1,
-    "среда": 2, "среду": 2, "среды": 2, "ср": 2,
-    "четверг": 3, "четверга": 3, "чт": 3,
-    "пятница": 4, "пятницу": 4, "пятницы": 4, "пт": 4,
-    "суббота": 5, "субботу": 5, "субботы": 5, "сб": 5,
-    "воскресенье": 6, "воскресенья": 6, "вс": 6,
+    "понедельник": 0, "понедельника": 0, "понедельнику": 0, "пн": 0, "понедельничок": 0,
+    "вторник": 1, "вторника": 1, "вторнику": 1, "вт": 1,
+    "среда": 2, "среду": 2, "среды": 2, "среде": 2, "ср": 2,
+    "четверг": 3, "четверга": 3, "четвергу": 3, "чт": 3,
+    "пятница": 4, "пятницу": 4, "пятницы": 4, "пятнице": 4, "пт": 4,
+    "суббота": 5, "субботу": 5, "субботы": 5, "субботе": 5, "сб": 5,
+    "воскресенье": 6, "воскресенья": 6, "воскресенью": 6, "вс": 6,
 }
 
 UNIT_SECONDS: dict[str, int] = {
@@ -66,7 +66,7 @@ NUM_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?(?!\d)
 WORD_DATE_RE = re.compile(rf"(?<!\d)(\d{{1,2}})\s*(?:{MONTH_ALT})\.?(?!\d)")
 WEEKDAY_DATE_RE = re.compile(rf"\b(?:в|во|на|к|с)\s+(?:следующ\w+\s+)?({WEEKDAY_ALT})\b", re.IGNORECASE)
 TIME_PREFIXED_RE = re.compile(r"\b(?:в|во|к|до|после)\s+(\d{1,2})[:.](\d{2})(?!\d)")
-TIME_BARE_RE = re.compile(r"(?<![\w\d])(\d{1,2})[:.](\d{2})(?![\d:])")
+TIME_BARE_RE = re.compile(r"(?<![\w\d])(\d{1,2}):(\d{2})(?![\d:])")
 HOUR_ONLY_RE = re.compile(r"\b(\d{1,2})\s*(?:час\w*)\b")
 
 
@@ -112,7 +112,12 @@ def _relative_delta(match: re.Match[str]) -> timedelta | None:
     if count <= 0:
         return None
     seconds = UNIT_SECONDS.get(unit) or UNIT_SECONDS.get(raw_num) or 86400
-    return timedelta(seconds=seconds * count)
+    if raw_num == "полтора":
+        count = 1.5
+    try:
+        return timedelta(seconds=seconds * count)
+    except OverflowError as exc:
+        raise ParseError("Слишком большой интервал.") from exc
 
 
 def _extract_relative(source: str) -> tuple[timedelta | None, str]:
@@ -221,9 +226,19 @@ def parse_when(
 
     if day is not None:
         target = _combine(day, moment or default_time, tz)
-        if not has_year:
-            while target <= local_now:
-                target = _combine(target.date() + timedelta(days=step), moment or default_time, tz)
+        if not has_year and target <= local_now:
+            if step == 365:
+                year = day.year + 1
+                while True:
+                    try:
+                        target = _combine(day.replace(year=year), moment or default_time, tz)
+                        break
+                    except ValueError:
+                        year += 1
+            elif step == 7:
+                target += timedelta(days=7)
+            else:
+                raise ParseError("Это время уже прошло. Укажи будущий дедлайн.")
         return target
 
     if moment is not None:
@@ -254,7 +269,8 @@ DATE_START_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 def split_title_and_when(text: str) -> tuple[str, str]:
     source = (text or "").strip()
-    lowered = normalize(source)
+    # Keep offsets aligned with the original text, including repeated spaces.
+    lowered = source.lower().replace("ё", "е").replace("\u00a0", " ")
     positions = [m.start() for regex in DATE_START_PATTERNS for m in regex.finditer(lowered)]
     if not positions:
         return source, ""

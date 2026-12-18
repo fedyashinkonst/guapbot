@@ -54,10 +54,10 @@ async def test_add_creates_assignment(dispatcher, session_factory) -> None:
 
 
 async def test_list_shows_added_assignment(dispatcher, session_factory) -> None:
-    texts = await feed(dispatcher, "/add Курсовая по статистике 25.10 в 14:00", "/list")
+    texts = await feed(dispatcher, "/add Курсовая по статистике 25.10.2099 в 14:00", "/list")
     listing = [text for text in texts if "Курсовая" in text]
     assert listing, texts
-    assert "25.10.2026" in listing[-1]
+    assert "25.10.2099" in listing[-1]
 
 
 async def test_done_marks_assignment(dispatcher, session_factory) -> None:
@@ -154,3 +154,31 @@ async def test_digest_toggle(dispatcher, session_factory) -> None:
 async def test_help_lists_commands(dispatcher, session_factory) -> None:
     texts = await feed(dispatcher, "/help")
     assert any("/add" in text for text in texts)
+
+async def test_html_in_name_and_title(dispatcher, session_factory):
+    texts = await feed(dispatcher, "/add A < B & C завтра", "/stats")
+    assert any("A &lt; B &amp; C" in text for text in texts)
+    assert all("A < B & C" not in text for text in texts)
+
+async def test_undo_uses_completion_order(dispatcher, session_factory):
+    await feed(dispatcher, "/add БД завтра", "/add Физика послезавтра", "/done Физика", "/done БД", "/undo")
+    async with session_factory() as session:
+        items = {a.title: a.status for a in await session.scalars(select(Assignment))}
+        assert items == {"БД": "active", "Физика": "done"}
+
+async def test_digest_midnight(dispatcher, session_factory):
+    await feed(dispatcher, "/digest 0")
+    async with session_factory() as session:
+        user = await session.scalar(select(User))
+        assert user.digest_hour == 0 and user.digest_enabled
+
+async def test_command_during_add_flow(dispatcher, session_factory):
+    texts = await feed(dispatcher, "/add", "/stats")
+    assert any("Пока нечего считать" in text for text in texts)
+    await feed(dispatcher, "/cancel")
+
+async def test_free_text_adds_assignment(dispatcher, session_factory):
+    texts = await feed(dispatcher, "Лаба по физике завтра в 17:00")
+    assert any("Запомнил" in t for t in texts)
+    async with session_factory() as session:
+        assert (await session.scalar(select(Assignment))).title == "Лаба по физике"

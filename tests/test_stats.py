@@ -7,7 +7,7 @@ import pytest
 
 from bot.models import Assignment, User
 from bot.services.assignments import find_reminder_due
-from bot.services.stats import build_stats, render_digest, render_stats
+from bot.services.stats import build_stats, render_digest, render_stats, weekly_forecast
 from bot.utils.time import to_utc
 
 TZ = ZoneInfo("Europe/Moscow")
@@ -114,3 +114,11 @@ def test_find_reminder_due_skips_already_sent() -> None:
     assignment.deadline = to_utc(NOW + timedelta(hours=3))
     assignment.reminded_offsets = [24]
     assert find_reminder_due(assignment, [24, 6, 1], to_utc(NOW)) == [6]
+
+def test_weekly_forecast_uses_full_date():
+    loads = weekly_forecast([make_assignment(days=2)], TZ, NOW)
+    assert loads[2].count == 1
+
+def test_done_statistics_when_nothing_active():
+    stats = build_stats(User(tg_id=1), [make_assignment(status="done", completed_at=to_utc(NOW))], TZ, NOW)
+    assert "Выполнено всего: 1" in render_stats(stats, NOW)

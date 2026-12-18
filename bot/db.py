@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import ssl
+from uuid import uuid4
 from urllib.parse import urlparse, urlunparse
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import NullPool, StaticPool
 
 from bot.config import (
     DB_CONNECT_TIMEOUT,
@@ -39,13 +41,15 @@ ASYNCPG_UNSUPPORTED_PARAMS = {
 }
 
 
-SSL_DISABLED_MODES = {"disable", "allow", "prefer", "off"}
+SSL_DISABLED_MODES = {"disable", "off"}
 
 
 def normalize_database_url(url: str) -> str:
     raw = (url or "").strip()
     if not raw:
         return ""
+    if raw.startswith("sqlite://"):
+        return "sqlite+aiosqlite://" + raw.split("://", 1)[1]
     if raw.startswith("sqlite"):
         return raw
     parsed = urlparse(raw)
@@ -77,14 +81,19 @@ def strip_asyncpg_unsupported(url: str) -> tuple[str, dict]:
 
 
 def ssl_mode_to_context(mode: str):
-    if mode.lower() in SSL_DISABLED_MODES:
-        return None
-    if mode.lower() in {"verify-ca", "verify-full"}:
-        import ssl
-
+    mode = mode.lower()
+    if mode in SSL_DISABLED_MODES:
+        return False
+    if mode in {"allow", "prefer"}:
+        return mode
+    if mode == "verify-ca":
+        context = ssl.create_default_context(cafile=os.getenv("DB_SSL_CA_FILE") or None)
+        context.check_hostname = False
+        return context
+    if mode in {"verify-full", "require"}:
+        # Keep server identity verification enabled, including for cloud databases.
         return ssl.create_default_context(cafile=os.getenv("DB_SSL_CA_FILE") or None)
-    return True
-
+    raise ValueError("Unsupported PostgreSQL sslmode")
 
 def is_postgres(url: str) -> bool:
     return url.startswith("postgresql+") or url.startswith("postgres")
@@ -102,6 +111,8 @@ def is_sqlite_file(url: str) -> bool:
 def build_engine(url: str):
     url = normalize_database_url(url)
     if not url:
+        if os.getenv("REQUIRE_POSTGRES", "").lower() in {"1", "true", "yes"}:
+            raise RuntimeError("DATABASE_URL не задана: PostgreSQL обязателен")
         ensure_dirs()
         url = f"sqlite+aiosqlite:///{DB_PATH}"
         return create_async_engine(url, echo=False, future=True)
@@ -119,14 +130,19 @@ def build_engine(url: str):
                 connect_args["timeout"] = int(float(dropped["connect_timeout"]))
             except ValueError:
                 pass
-        if is_pooled_endpoint(clean_url) or "pgbouncer" in dropped or "pooler" in dropped:
-            connect_args["statement_cache_size"] = 0
+        pooled = is_pooled_endpoint(clean_url) or "pgbouncer" in dropped or "pooler" in dropped
+        if pooled:
+            connect_args.update(statement_cache_size=0, prepared_statement_cache_size=0,
+                                prepared_statement_name_func=lambda: f"__guap_{uuid4().hex}__")
         pool_kwargs: dict = {
             "pool_pre_ping": True,
             "pool_size": DB_POOL_SIZE,
             "max_overflow": DB_MAX_OVERFLOW,
             "pool_timeout": DB_POOL_TIMEOUT,
         }
+        if pooled:
+            # Avoid keeping another connection pool on top of PgBouncer.
+            pool_kwargs = {"poolclass": NullPool}
         return create_async_engine(
             clean_url,
             echo=False,
@@ -135,6 +151,8 @@ def build_engine(url: str):
             **pool_kwargs,
         )
 
+    if os.getenv("REQUIRE_POSTGRES", "").lower() in {"1", "true", "yes"}:
+        raise RuntimeError("DATABASE_URL должна указывать на PostgreSQL")
     connect_args: dict = {}
     if is_sqlite_file(url):
         connect_args["timeout"] = DB_CONNECT_TIMEOUT
@@ -142,7 +160,7 @@ def build_engine(url: str):
         url,
         echo=False,
         future=True,
-        poolclass=NullPool,
+        poolclass=StaticPool if ":memory:" in url else NullPool,
         connect_args=connect_args,
     )
 
@@ -177,11 +195,11 @@ async def init_db(retries: int = 5) -> None:
                 "db init failed (attempt %s/%s): %s — retry in %ss",
                 attempt,
                 retries,
-                exc,
+                type(exc).__name__,
                 delay,
             )
             await asyncio.sleep(delay)
-    raise RuntimeError(f"Не удалось подключиться к БД: {last_error}")
+    raise RuntimeError(f"Не удалось подключиться к БД: {type(last_error).__name__}") from None
 
 
 async def close_db() -> None:

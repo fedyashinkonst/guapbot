@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import ssl
 
 import pytest
 from sqlalchemy.dialects.postgresql import asyncpg as apg
@@ -70,10 +71,10 @@ def test_no_unsupported_params_reach_asyncpg() -> None:
 
 
 def test_ssl_mode_translation() -> None:
-    assert ssl_mode_to_context("require") is True
-    assert ssl_mode_to_context("prefer") is None
-    assert ssl_mode_to_context("disable") is None
-    assert ssl_mode_to_context("allow") is None
+    assert ssl_mode_to_context("require").verify_mode == ssl.CERT_REQUIRED
+    assert ssl_mode_to_context("prefer") == "prefer"
+    assert ssl_mode_to_context("disable") is False
+    assert ssl_mode_to_context("allow") == "allow"
 
 
 def test_neon_engine_enables_tls() -> None:
@@ -141,7 +142,9 @@ def test_pooled_neon_endpoint_disables_statement_cache() -> None:
         "postgresql://u:p@ep-x-123-pooler.us-east-2.aws.neon.tech/db?sslmode=require"
     )
     assert args.get("statement_cache_size") == 0
-    assert args.get("ssl") is True
+    assert args["ssl"].check_hostname is True
+    assert args["prepared_statement_cache_size"] == 0
+    assert args["prepared_statement_name_func"]() != args["prepared_statement_name_func"]()
 
 
 def test_direct_neon_endpoint_keeps_statement_cache() -> None:
@@ -160,3 +163,20 @@ def test_pgbouncer_is_stripped_from_url() -> None:
     )
     assert "pgbouncer" not in clean
     assert dropped["pgbouncer"] == "true"
+
+def test_require_postgres_rejects_sqlite(monkeypatch):
+    monkeypatch.setenv("REQUIRE_POSTGRES", "1")
+    with pytest.raises(RuntimeError):
+        build_engine("")
+    with pytest.raises(RuntimeError):
+        build_engine("sqlite+aiosqlite:///:memory:")
+
+async def test_memory_database_keeps_tables_between_connections():
+    from bot.models import Base
+    from sqlalchemy import text
+    engine = build_engine("sqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    async with engine.connect() as conn:
+        assert (await conn.execute(text("SELECT count(*) FROM users"))).scalar_one() == 0
+    await engine.dispose()

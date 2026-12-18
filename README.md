@@ -1,134 +1,90 @@
-# Дедлайн-бот
+# GUAPBot — Дедлайн-бот
 
-Телеграм-бот для студентов: запоминает дедлайны по лабораторным, курсовым и контрольным
-и напоминает о них **до** сдачи, а не после.
+Telegram-бот для студентов: сохранение работ, напоминания, управление дедлайнами, статистика загрузки и ежедневный дайджест.
 
-## Возможности
+## Быстрый запуск для демонстрации (Mac, без облака)
 
-- Добавление работы одной фразой: `/add Лаба 5 по БД, дедлайн в четверг в 18:00`
-- Понимает русские даты: `завтра в 18:00`, `послезавтра`, `через 3 дня`, `через две недели`,
-  `в пятницу к 15:00`, `25.10 в 14:00`, `25 октября`, `2026-10-25 09:00`, `в 3 часа`
-- Свои интервалы напоминаний: `/remind 48,24,6,1` (0 — ровно в момент дедлайна)
-- Утренний дайджест со сводкой: что просрочено, что сдаётся сегодня
-- Статистика и оценка загрузки по дням с предупреждением о перегрузе
-- Отметка «сделал», откат, перенос дедлайна на день/неделю прямо в сообщении
-- Часовой пояс студента: `/tz Asia/Almaty` — дедлайны считаются в его времени
-
-## Команды
-
-| Команда | Что делает |
-|---|---|
-| `/add` | добавить работу |
-| `/list` | список активных дедлайнов |
-| `/done` | отметить выполненной (`/done 1` или `/done БД`) |
-| `/undo` | вернуть последнюю работу в активные |
-| `/next` | три ближайших дедлайна |
-| `/stats` | сводка и загрузка по дням |
-| `/remind` | интервалы напоминаний в часах |
-| `/digest` | вкл/выкл утреннюю сводку и её час |
-| `/tz` | часовой пояс |
-| `/help` | справка |
-
-## Запуск
+1. Создай новый Telegram-токен у @BotFather: /revoke для существующего бота или /newbot для отдельного тестового бота. Старый токен был опубликован в репозитории и считается скомпрометированным.
+2. Распакуй архив и открой терминал в папке guapbot.
+3. Выполни:
 
 ```bash
-cd deadline-bot
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
+```
 
-cp .env.example .env      # вставить токен от @BotFather
+В файле .env задай BOT_TOKEN. Оставь DATABASE_URL пустым, REQUIRE_POSTGRES=0, чтобы использовать локальную SQLite (данные сохранятся в data/bot.db).
+
+```bash
+python -m bot.check_db
 python -m bot
 ```
 
-`DATABASE_URL` можно не задавать — тогда бот работает на SQLite в `data/bot.db`.
+Проверь бота в Telegram командами /start, /add, /list, /stats. Не запускай одновременно два экземпляра с одним токеном.
 
-## Деплой: Railway + Neon Postgres
+## Основной вариант — Railway + PostgreSQL
 
-Файловая система на Railway **эфемерная** — SQLite с дедлайнами стирается при
-каждом редеплое. Поэтому в проде нужна внешняя БД.
-
-**1. Создай базу в Neon** (бесплатно, без карты, 0.5 GB):
-https://console.neon.tech → Create a project → **Connection string** → скопируй строку
-вида `postgresql://user:pass@ep-xxx.aws.neon.tech/neondb?sslmode=require`
-
-**2. Задеплой на Railway**:
-https://railway.com/new → **Deploy from GitHub repo** → выбери свой репозиторий.
-Railway сам соберёт `Dockerfile` из корня.
-
-**3. Задай переменные** (Variables → Raw editor):
+Создай новый PostgreSQL в том же Railway-проекте, где работает бот. В настройках сервиса **бота**, Variables, задай:
 
 | Переменная | Значение |
 |---|---|
-| `BOT_TOKEN` | токен от @BotFather |
-| `DATABASE_URL` | строка подключения Neon из шага 1 |
-| `DEFAULT_TZ` | `Europe/Moscow` |
+| BOT_TOKEN | новый токен BotFather |
+| DATABASE_URL | ссылка на DATABASE_URL сервиса PostgreSQL (Reference Variable; при имени сервиса Postgres — `${{Postgres.DATABASE_URL}}`) |
+| REQUIRE_POSTGRES | 1 |
+| DEFAULT_TZ | Europe/Moscow |
 
-Таблицы создаются автоматически при первом старте.
+Если используешь внешнюю базу Neon, вставь прямую (не pooled) ссылку PostgreSQL с sslmode=require вместо ссылки Railway. Не публикуй пароль в Git.
 
-**4. Проверь логи** — должна быть строка:
-```
-БД: postgresql+asyncpg://ep-xxx.aws.neon.tech/neondb
-Бот запущен
-```
+Загрузи исправленные файлы в GitHub, затем запусти redeploy на Railway. Dockerfile сам устанавливает зависимости и запускает бот. Таблицы создаются при запуске. В логах ожидаются строки «БД: postgresql+asyncpg://...» и «Бот запущен».
 
-### Нюансы, которые уже обработаны в коде
+REQUIRE_POSTGRES=1 не даст боту незаметно запуститься на эфемерной SQLite, если переменная DATABASE_URL отсутствует.
 
-- `postgresql://` автоматически превращается в `postgresql+asyncpg://` — синхронные
-  драйверы (`psycopg2`, `psycopg`) не нужны и не ставятся
-- `?sslmode=require` из Neon-строки убирается и превращается в `ssl=True` для asyncpg
-  (параметр `sslmode` в `asyncpg.connect()` не существует и вызвал бы `TypeError`)
-- `pooler=transaction`, `pgbouncer` и `channel_binding` тоже вырезаются — asyncpg их не понимает
-- на Neon **pooled** endpoint (хост с `-pooler`) автоматически ставится
-  `statement_cache_size=0`, иначе PgBouncer ругается на `prepared statement already exists`
-- `build_engine()` сам приводит схему к `postgresql+asyncpg`, даже если в переменной
-  окружения она записана как `postgresql://` или `postgres://`
-- `pool_pre_ping=True` переживает разрывы соединений
-- `init_db()` делает 5 попыток с backoff: Neon после паузы засыпает (scale-to-zero)
-  и первое соединение может не пройти
-- пароль из `DATABASE_URL` не попадает в логи (`describe_backend`)
+**Внимание:** новая база пустая. Если старые данные нужны, сначала сделай резервную копию и перенеси данные. Старую БД не удаляй до проверки новой.
 
-## Настройки (.env)
+## Локальный PostgreSQL через Docker Compose
 
-| Переменная | По умолчанию | Смысл |
-|---|---|---|
-| `BOT_TOKEN` | — | токен от @BotFather, обязателен |
-| `DATABASE_URL` | — | Postgres; пусто = SQLite |
-| `DEFAULT_TZ` | `Europe/Moscow` | пояс для новых пользователей |
-| `DEFAULT_REMINDER_OFFSETS` | `24,6,1` | напоминания за N часов |
-| `DEFAULT_DEADLINE_TIME` | `23:59` | время, если не указано |
-| `DIGEST_HOUR` | `9` | час утренней сводки |
-| `DB_POOL_SIZE` | `5` | размер пула соединений |
-| `DB_PATH` | `data/bot.db` | путь к файлу SQLite |
-
-## Тесты
+Если установлен Docker Desktop, в .env заполни BOT_TOKEN и POSTGRES_PASSWORD (длинный случайный пароль из букв и цифр; можно сгенерировать командой `openssl rand -hex 24`).
 
 ```bash
-pytest -q
+docker compose up --build -d
+docker compose logs -f bot
+docker compose exec bot python -m bot.check_db
 ```
 
-Покрыты парсер дат, сервисный слой, статистика, хендлеры (через фейковую Telegram-сессию),
-планировщик напоминаний и логика подключения к БД (в т.ч. несовместимые параметры Neon).
+PostgreSQL не выставлен наружу, данные хранятся в томе pgdata. Команда `docker compose down` остановит сервисы и сохранит этот том. Не добавляй флаг -v, если нужно сохранить БД.
+
+## Демонстрация
+
+- /start — старт и главное меню.
+- /add Лаба 5 по БД завтра в 18:00 — добавить.
+- Курсовая по статистике через 3 дня — добавление обычной фразой.
+- /list — показать работы.
+- /stats — оценить загрузку.
+- /done 1 — отметить выполненной.
+- /undo — вернуть последнюю выполненную.
+- /remind 24,6,1,0 — интервалы напоминаний.
+- /digest 9 — час ежедневной сводки; /digest off — отключить.
+- /tz Asia/Yekaterinburg — часовой пояс.
+- /next — ближайшие дедлайны.
+- /help — справка; /cancel — отмена текущего ввода.
+
+## Тестирование
+
+```bash
+python -m pytest -q
+```
+
+Для прогона того же набора на PostgreSQL создай отдельную локальную БД guapbot_test и укажи GUAPBOT_TEST_DATABASE_URL (например, postgresql://user:password@127.0.0.1:5432/guapbot_test?sslmode=disable). Тесты очищают данные этой БД между сценариями, поэтому не используй производственную базу.
+
+Отдельная проверка текущего подключения без отправки Telegram-сообщений:
+```bash
+python -m bot.check_db
+```
 
 ## Архитектура
 
-```
-bot/
-  main.py          точка входа, диспетчер, middlewares
-  config.py        конфиг из .env
-  db.py            движок: SQLite или Postgres по DATABASE_URL
-  models.py        User, Assignment (SQLAlchemy 2.0)
-  scheduler.py     APScheduler: напоминания + дайджест
-  keyboards.py     инлайн-клавиатуры
-  texts.py         тексты ответов
-  middlewares.py   сессия БД на апдейт, автосоздание юзера
-  handlers/        start, assignments, stats, settings
-  services/        бизнес-логика: users, assignments, stats
-  utils/           парсер дат, форматирование, работа со временем
-```
+Aiogram 3, SQLAlchemy + asyncpg/aiosqlite, APScheduler; таблицы users и assignments. Время дедлайнов хранится в UTC, отображается в часовом поясе пользователя. Подключение задаётся через DATABASE_URL. Для облака предпочтительна прямая строка подключения PostgreSQL; для pooled URL отключаются оба уровня кеширования prepared statements.
 
-Одна кодовая база работает и на SQLite (локально), и на Postgres (прод) — разница
-только в `DATABASE_URL`. Время в БД хранится в UTC, пользователю показывается в его
-часовом поясе. Планировщик ходит по базе раз в 30 секунд, поэтому перезапуски бота
-не приводят к потере напоминаний, а отметки об отправке хранятся в `reminded_offsets`.
-# guapbot
+Токены и пароли не включены в проект. Не коммить .env.

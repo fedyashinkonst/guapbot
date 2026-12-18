@@ -57,14 +57,17 @@ def reminder_keyboard(assignment: Assignment) -> InlineKeyboardMarkup:
 async def tick(bot: Bot, session_factory: async_sessionmaker) -> None:
     now = utcnow()
     async with session_factory() as session:
-        users = list(await session.scalars(select(User)))
-        for user in users:
+        user_ids = list(await session.scalars(select(User.id)))
+    for user_id in user_ids:
+        async with session_factory() as session:
             try:
-                await _process_user(bot, session, user, now)
+                user = await session.get(User, user_id)
+                if user is not None:
+                    await _process_user(bot, session, user, now)
+                    await session.commit()
             except SQLAlchemyError:
-                log.exception("tick failed for user %s", user.tg_id)
+                log.exception("tick failed for user id %s", user_id)
                 await session.rollback()
-        await session.commit()
 
 
 async def _process_user(bot: Bot, session, user: User, now: datetime) -> None:
@@ -76,8 +79,8 @@ async def _process_user(bot: Bot, session, user: User, now: datetime) -> None:
             if not _should_send(assignment, offset, now):
                 await mark_sent(session, assignment, offset)
                 continue
-            await _send_reminder(bot, session, user, assignment, offset)
-            await mark_sent(session, assignment, offset)
+            if await _send_reminder(bot, session, user, assignment, offset):
+                await mark_sent(session, assignment, offset)
 
     if user.digest_enabled:
         await _maybe_send_digest(bot, session, user, assignments, now)
@@ -94,7 +97,7 @@ def _should_send(assignment: Assignment, offset: int, now: datetime) -> bool:
 
 async def _send_reminder(
     bot: Bot, session, user: User, assignment: Assignment, offset: int
-) -> None:
+) -> bool:
     from bot.services.users import user_tz
 
     tz = user_tz(user)
@@ -113,8 +116,11 @@ async def _send_reminder(
         await bot.send_message(user.tg_id, text, reply_markup=reminder_keyboard(assignment))
     except TelegramForbiddenError:
         log.info("user %s blocked the bot", user.tg_id)
+        return True
     except Exception:
         log.exception("failed to send reminder to %s", user.tg_id)
+        return False
+    return True
 
 
 async def _maybe_send_digest(

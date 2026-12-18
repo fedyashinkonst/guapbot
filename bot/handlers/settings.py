@@ -99,11 +99,11 @@ async def cmd_digest(message: Message, db_user: User) -> None:
         )
         return
     value = parts[1].strip().lower()
-    if value in {"on", "вкл", "да", "1", "true"}:
+    if value in {"on", "вкл", "да", "true"}:
         db_user.digest_enabled = True
         await message.answer("Дайджест включён ✅")
         return
-    if value in {"off", "выкл", "нет", "0", "false"}:
+    if value in {"off", "выкл", "нет", "false"}:
         db_user.digest_enabled = False
         await message.answer("Дайджест выключен")
         return
@@ -117,7 +117,7 @@ async def _apply_offsets(message: Message, db_user: User, raw: str) -> None:
         try:
             values.append(int(chunk))
         except ValueError:
-            await message.answer(f"Не понимаю «{chunk}». Нужны числа в часах: <code>/remind 24,6,1</code>")
+            await message.answer(f"Не понимаю «{esc(chunk)}». Нужны числа в часах: <code>/remind 24,6,1</code>")
             return
     cleaned = sanitize_reminder_offsets(values)
     if not cleaned:
@@ -134,7 +134,7 @@ async def _apply_timezone(message: Message, db_user: User, raw: str) -> None:
     tz = resolve_timezone(candidate)
     if tz.key != candidate:
         await message.answer(
-            f"Не знаю зону «{candidate}». Попробуй /tz Europe/Moscow или /tz Asia/Almaty"
+            f"Не знаю зону «{esc(candidate)}». Попробуй /tz Europe/Moscow или /tz Asia/Almaty"
         )
         return
     db_user.timezone = tz.key
@@ -183,13 +183,14 @@ async def cb_remind_menu(callback: CallbackQuery, state: FSMContext, db_user: Us
 
 
 @router.callback_query(F.data.startswith("preset:"))
-async def cb_apply_preset(callback: CallbackQuery, db_user: User) -> None:
+async def cb_apply_preset(callback: CallbackQuery, db_user: User, state: FSMContext) -> None:
     value = int(callback.data.split(":")[1])
     cleaned = sanitize_reminder_offsets([value])
     if not cleaned:
         await callback.answer("Не выбрано", show_alert=True)
         return
     db_user.reminder_offsets = cleaned
+    await state.clear()
     await callback.answer("Готово")
     await show_settings(callback.message, db_user)
 
@@ -209,9 +210,10 @@ async def cb_tz_menu(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.callback_query(F.data.startswith("settz:"))
-async def cb_apply_tz(callback: CallbackQuery, db_user: User) -> None:
+async def cb_apply_tz(callback: CallbackQuery, db_user: User, state: FSMContext) -> None:
     key = callback.data.split(":", 1)[1]
     db_user.timezone = key
+    await state.clear()
     await callback.answer("Готово")
     await show_settings(callback.message, db_user)
 
@@ -221,19 +223,19 @@ async def cb_noop(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
-@router.message(SettingsFlow.waiting_offsets)
+@router.message(SettingsFlow.waiting_offsets, F.text, ~F.text.startswith("/"))
 async def on_offsets_text(message: Message, state: FSMContext, db_user: User) -> None:
     await state.clear()
     await _apply_offsets(message, db_user, message.text)
 
 
-@router.message(SettingsFlow.waiting_timezone)
+@router.message(SettingsFlow.waiting_timezone, F.text, ~F.text.startswith("/"))
 async def on_timezone_text(message: Message, state: FSMContext, db_user: User) -> None:
     await state.clear()
     await _apply_timezone(message, db_user, message.text)
 
 
-@router.message(SettingsFlow.waiting_digest_hour)
+@router.message(SettingsFlow.waiting_digest_hour, F.text, ~F.text.startswith("/"))
 async def on_digest_hour_text(message: Message, state: FSMContext, db_user: User) -> None:
     await state.clear()
     await _apply_digest_hour(message, db_user, message.text)

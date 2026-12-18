@@ -179,3 +179,20 @@ async def test_overdue_assignment_is_not_spammed(session, session_factory) -> No
 @pytest.mark.parametrize("offset", [0, 1, 24, 720])
 def test_offset_formatting(offset: int) -> None:
     assert offset >= 0
+
+async def test_failed_reminder_retries(session, session_factory, monkeypatch):
+    user = await make_user(session, offsets=[1], digest_enabled=False)
+    await add(session, user, "Работа", utcnow() + timedelta(minutes=30))
+    bot, fake = make_bot()
+    from aiogram import Bot
+    original = Bot.send_message
+    async def fail(*args, **kwargs):
+        raise RuntimeError("temporary network error")
+    monkeypatch.setattr(Bot, "send_message", fail)
+    await tick(bot, session_factory)
+    async with session_factory() as check:
+        item = await check.scalar(select(Assignment))
+        assert item.reminded_offsets == []
+    monkeypatch.setattr(Bot, "send_message", original)
+    await tick(bot, session_factory)
+    assert len(sent_texts(fake)) == 1

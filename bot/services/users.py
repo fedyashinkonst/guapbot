@@ -4,9 +4,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.config import DEFAULT_TZ, resolve_timezone
+from bot.config import DEFAULT_TZ, DIGEST_HOUR, resolve_timezone
 from bot.models import User
 
 
@@ -15,10 +16,16 @@ async def get_or_create_user(
 ) -> User:
     user = await session.scalar(select(User).where(User.tg_id == tg_id))
     if user is None:
-        user = User(tg_id=tg_id, username=username, timezone=DEFAULT_TZ)
-        session.add(user)
-        await session.flush()
-    elif username and user.username != username:
+        user = User(tg_id=tg_id, username=username, timezone=DEFAULT_TZ, digest_hour=DIGEST_HOUR)
+        try:
+            async with session.begin_nested():
+                session.add(user)
+                await session.flush()
+        except IntegrityError:
+            user = await session.scalar(select(User).where(User.tg_id == tg_id))
+            if user is None:
+                raise
+    if username != user.username:
         user.username = username
         await session.flush()
     return user

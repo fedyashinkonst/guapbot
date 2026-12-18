@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -27,7 +27,7 @@ class User(Base):
     )
     digest_enabled: Mapped[bool] = mapped_column(default=True)
     digest_hour: Mapped[int] = mapped_column(default=9)
-    last_digest_date: Mapped[datetime | None] = mapped_column(Date, nullable=True)
+    last_digest_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     assignments: Mapped[list["Assignment"]] = relationship(

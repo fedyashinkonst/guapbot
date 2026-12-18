@@ -7,6 +7,7 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.keyboards import main_menu_markup
 from bot.texts import HELP, WELCOME
+from bot.utils.formatting import esc
 
 router = Router(name="start")
 
@@ -15,7 +16,7 @@ router = Router(name="start")
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
     name = message.from_user.first_name or "друг"
-    await message.answer(WELCOME.format(name=name), reply_markup=main_menu_markup())
+    await message.answer(WELCOME.format(name=esc(name)), reply_markup=main_menu_markup())
 
 
 @router.message(Command("help"))
@@ -38,6 +39,7 @@ async def menu_navigation(callback: CallbackQuery, state: FSMContext, db_user, s
 
     action = callback.data.split(":", 1)[1]
     await callback.answer()
+    await state.clear()
     if action == "add":
         await state.set_state(AddDeadline.waiting)
         await callback.message.answer(
